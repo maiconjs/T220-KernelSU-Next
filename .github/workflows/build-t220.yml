@@ -1,0 +1,114 @@
+name: Build SM-T220 kernel
+
+on:
+  push:
+    branches: [t220]
+    tags: ["t220-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Same compiler as the T227U build: Android Clang r383902 (11.0.1, build 6443078).
+  CLANG_COMMIT: 252aba16f513a857bc923172f67b0e55e23de35f
+  # AnyKernel3 core matching AK_BASE_VERSION=20260809 in updater-script.
+  AK3_COMMIT: e4b1bb25ca2aabcfd57f694a5998d87130701b71
+  CRC_MAP: tools/t220/vendor_module_crc_overrides.json
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    outputs:
+      gated: ${{ steps.gate.outputs.gated }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev \
+            libelf-dev cpio zip python3 binutils-aarch64-linux-gnu
+
+      - name: Restore toolchain cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/clang-r383902
+          key: clang-r383902-${{ env.CLANG_COMMIT }}
+
+      - name: Fetch Clang r383902
+        if: steps.cache.outputs.cache-hit != true
+        run: |
+          mkdir -p ~/clang-r383902
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${CLANG_COMMIT}/clang-r383902.tar.gz" \
+            | tar xz -C ~/clang-r383902
+
+      - name: Check toolchain identity
+        run: ~/clang-r383902/bin/clang --version | tee /dev/stderr | grep -q "6443078 based on r383902"
+
+      - name: Build
+        run: TOOLCHAIN_BIN="$HOME/clang-r383902/bin" JOBS="$(nproc)" tools/t220/build_t220.sh
+
+      - name: Check final config
+        run: |
+          cfg=kernel/out-t220/.config
+          for s in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y CONFIG_KSU_SUSFS=y CONFIG_NOMOUNT=y; do
+            grep -qx "$s" "$cfg" || { echo "missing $s"; exit 1; }
+          done
+          if grep -E "^CONFIG_(MTK_CCCI_DEVICES|MTK_ECCCI_DRIVER|MTK_NET_CCMNI|MTK_SRIL_SUPPORT|DEV_RIL_BRIDGE)=y" "$cfg"; then
+            echo "modem symbols enabled on a Wi-Fi-only target"; exit 1
+          fi
+          diff <(grep "^CONFIG_" configs/t220-r9.config | sort) <(grep "^CONFIG_" "$cfg" | sort) || true
+          test "$(cat kernel/out-t220/include/config/kernel.release)" = "4.19.191-28847731-abT220XXSAEYE4"
+
+      - name: Vendor CRC gate
+        id: gate
+        run: |
+          if [ -f "$CRC_MAP" ]; then
+            OVERRIDES="$CRC_MAP" OBJCOPY="$HOME/clang-r383902/bin/llvm-objcopy" \
+              tools/t227u/vendor_crc_gate.sh apply kernel/out-t220/vmlinux kernel/out-t220/arch/arm64/boot/Image.gz
+            echo "gated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::$CRC_MAP missing: Image.gz is NOT gated against SM-T220 vendor modules and will not be released."
+            echo "gated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package AnyKernel3
+        run: |
+          git clone -q https://github.com/osm0sis/AnyKernel3 /tmp/ak3
+          git -C /tmp/ak3 checkout -q "$AK3_COMMIT"
+          mkdir -p dist/ak3
+          cp -r /tmp/ak3/tools dist/ak3/
+          cp -r anykernel/META-INF anykernel/anykernel.sh dist/ak3/
+          # No dtb on purpose: AK3 keeps the stock SM-T220 DTB already in boot.
+          cp kernel/out-t220/arch/arm64/boot/Image.gz dist/ak3/
+          suffix=$([ "${{ steps.gate.outputs.gated }}" = true ] && echo "" || echo "-UNGATED")
+          name="T220-KernelSU-Next-r9-${GITHUB_SHA::7}${suffix}.zip"
+          (cd dist/ak3 && zip -qr9 "../$name" . -x ".git*")
+          sha256sum "dist/$name" | tee "dist/$name.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t220-kernel
+          path: |
+            dist/*.zip
+            dist/*.sha256
+            kernel/out-t220/.config
+
+  release:
+    needs: build
+    if: startsWith(github.ref, refs/tags/t220-) && needs.build.outputs.gated == true
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: t220-kernel
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: |
+            dist/*.zip
+            dist/*.sha256
