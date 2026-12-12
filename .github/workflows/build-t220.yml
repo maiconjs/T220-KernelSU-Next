@@ -52,7 +52,7 @@ jobs:
       - name: Check final config
         run: |
           cfg=kernel/out-t220/.config
-          for s in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y CONFIG_KSU_SUSFS=y CONFIG_NOMOUNT=y; do
+          for s in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y CONFIG_KSU_SUSFS=y CONFIG_NOMOUNT=y CONFIG_CPU_FREQ_GOV_REFLEX=y; do
             grep -qx "$s" "$cfg" || { echo "missing $s"; exit 1; }
           done
           if grep -E "^CONFIG_(MTK_CCCI_DEVICES|MTK_ECCCI_DRIVER|MTK_NET_CCMNI|MTK_SRIL_SUPPORT|DEV_RIL_BRIDGE)=y" "$cfg"; then
@@ -75,9 +75,10 @@ jobs:
           mkdir -p dist/ak3
           cp -r /tmp/ak3/tools dist/ak3/
           cp -r anykernel/META-INF anykernel/anykernel.sh dist/ak3/
+          cp anykernel/tools/restore-magisk.sh dist/ak3/tools/
           # No dtb on purpose: AK3 keeps the stock SM-T220 DTB already in boot.
           cp kernel/out-t220/arch/arm64/boot/Image.gz dist/ak3/
-          name="T220-KernelSU-Next-r9-${GITHUB_SHA::7}.zip"
+          name="T220-KernelSU-Next-b61-${GITHUB_SHA::7}.zip"
           (cd dist/ak3 && zip -qr9 "../$name" . -x ".git*")
           sha256sum "dist/$name" | tee "dist/$name.sha256"
 

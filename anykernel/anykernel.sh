@@ -1,5 +1,5 @@
 properties() { '
-kernel.string=T220 KernelSU-Next r9
+kernel.string=T220 KernelSU-Next b61
 do.devicecheck=1
 do.cleanup=1
 do.cleanuponabort=0
@@ -54,22 +54,15 @@ IS_SLOT_DEVICE=0;
 RAMDISK_COMPRESSION=gz;
 PATCH_VBMETA_FLAG=auto;
 . tools/ak3-core.sh;
+
+# Older recovery cpio versions reject the existing ramdisk root directory.
+cpio() {
+  "$BIN/busybox" cpio "$@";
+}
+
 dump_boot;
 
-# The previous Magisk install left an overlay.d ramdisk injection. Restore the
-# original init and fstab files from its in-ramdisk backup, then discard the
-# Magisk overlay. Do not use `cpio restore`: this ramdisk's backup metadata
-# produces an empty CPIO on restore.
-if [ -f "$RAMDISK/.backup/.magisk" ]; then
-  ui_print "Removing Magisk ramdisk injection...";
-  magiskboot decompress "$RAMDISK/.backup/init.xz" "$RAMDISK/init" || abort "Could not restore original init. Aborting...";
-  for fstab in fstab.mt6765 fstab.mt8768; do
-    if [ -f "$RAMDISK/.backup/$fstab.xz" ]; then
-      magiskboot decompress "$RAMDISK/.backup/$fstab.xz" "$RAMDISK/$fstab" || abort "Could not restore $fstab. Aborting...";
-    fi
-  done
-  rm -rf "$RAMDISK/overlay.d" "$RAMDISK/.backup";
-fi
+. "$AKHOME/tools/restore-magisk.sh";
 
 # Remove obsolete profile-tuning hooks. Frequency, GPU, I/O, and VM policy
 # are user-controlled through Kernel Auditor, never forced from the ramdisk.
@@ -83,7 +76,8 @@ write_boot;
 
 # Only clean Magisk's data after write_boot has completed successfully.  Keep
 # KernelSU, its userspace daemon, and all modules intact.
-if [ -d /data/adb ]; then
+if [ -e /data/adb/magisk ] || [ -L /data/adb/magisk ] ||
+    [ -e /data/adb/magisk.db ] || [ -L /data/adb/magisk.db ]; then
   ui_print "Removing stale Magisk runtime data...";
   rm -rf /data/adb/magisk;
   rm -f /data/adb/magisk.db;

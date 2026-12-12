@@ -15,6 +15,7 @@
 #include <linux/soc/mediatek/mtk_dvfsrc.h>
 #include <linux/soc/mediatek/mtk-pm-qos.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+#include <linux/suspend.h>
 
 #include "dvfsrc-debug.h"
 #include "dvfsrc-common.h"
@@ -101,20 +102,29 @@ static u32 spm_read(struct mtk_dvfsrc *dvfs, u32 reg)
 #define TOP_VCORE_BASE_UV	518750
 #define TOP_VCORE_STEP_UV	6250
 #define TOP_VCORE_STOCK_UV	800000
-#define TOP_VCORE_MAX_UV	900000
+#define TOP_VCORE_NO_FLOOR_MAX_UV	900000
+#define TOP_VCORE_MAX_UV	925000
 #define TOP_VCORE_CMD		0
 #define TOP_VCORE_PMIC_REG	((u32)MT6357_RG_BUCK_VCORE_VOSEL_ADDR << 16)
 #define TOP_VCORE_SELECTOR(uv)	(((uv) - TOP_VCORE_BASE_UV) / TOP_VCORE_STEP_UV)
 
 #define VSRAM_TEST_STOCK_UV	900000
-#define VSRAM_TEST_MAX_UV	1000000
-#define VSRAM_TEST_FLOOR_UV	700000
+#define VSRAM_TEST_MAX_UV	1025000
 #define VSRAM_TEST_HEADROOM_UV	75000
-#define VSRAM_TEST_MAX_GAP_UV	250000
+#define VSRAM_HIGH_HEADROOM_UV	100000
+#define VSRAM_TEST_MAX_GAP_UV	350000
+#define VCORE_LOWEST_FW_UV	650000
+#define VCORE_SRAM_FLOOR_UV	675000
+#define VSRAM_NO_FLOOR_MAX_UV	(VCORE_LOWEST_FW_UV + VSRAM_TEST_MAX_GAP_UV)
 
 static DEFINE_MUTEX(top_vcore_lock);
-static struct mtk_pm_qos_request vsram_test_floor;
-static int vsram_test_floor_opp = VCORE_OPP_UNREQ;
+static bool vsram_override_active;
+static struct mtk_pm_qos_request vsram_high_floor;
+
+static int dvfsrc_vcore_cmd_uv(u32 cmd)
+{
+	return TOP_VCORE_BASE_UV + (cmd & 0x7f) * TOP_VCORE_STEP_UV;
+}
 
 static int dvfsrc_top_vcore_read_cmd(struct mtk_dvfsrc *dvfsrc, u32 *cmd)
 {
@@ -126,8 +136,10 @@ static int dvfsrc_top_vcore_read_cmd(struct mtk_dvfsrc *dvfsrc, u32 *cmd)
 	/* Confirm the firmware's VCORE command layout before using slot 0. */
 	if (spm_read(dvfsrc, SPM_DVFS_CMD1) != (TOP_VCORE_PMIC_REG | 0x25) ||
 	    spm_read(dvfsrc, SPM_DVFS_CMD2) != (TOP_VCORE_PMIC_REG | 0x1d) ||
-	    spm_read(dvfsrc, SPM_DVFS_CMD3) != (TOP_VCORE_PMIC_REG | 0x19) ||
-	    spm_read(dvfsrc, SPM_DVFS_CMD4) != (TOP_VCORE_PMIC_REG | 0x15))
+	    spm_read(dvfsrc, SPM_DVFS_CMD3) !=
+	    (TOP_VCORE_PMIC_REG | TOP_VCORE_SELECTOR(VCORE_SRAM_FLOOR_UV)) ||
+	    spm_read(dvfsrc, SPM_DVFS_CMD4) !=
+	    (TOP_VCORE_PMIC_REG | TOP_VCORE_SELECTOR(VCORE_LOWEST_FW_UV)))
 		return -EOPNOTSUPP;
 
 	*cmd = spm_read(dvfsrc, SPM_DVFS_CMD0);
@@ -161,7 +173,7 @@ static ssize_t dvfsrc_top_vcore_uv_show(struct device *dev,
 	else
 		ret = scnprintf(buf, PAGE_SIZE,
 				"programmed_uv=%u live_uv=%d active_gear=%d\n",
-				TOP_VCORE_BASE_UV + (cmd & 0x7f) * TOP_VCORE_STEP_UV,
+				dvfsrc_vcore_cmd_uv(cmd),
 				live_uv, gear);
 	mutex_unlock(&top_vcore_lock);
 
@@ -194,54 +206,133 @@ static int dvfsrc_top_vcore_limit(struct mtk_dvfsrc *dvfsrc)
 	vsram_uv = regulator_get_voltage(dvfsrc->vsram_test_power);
 	if (vsram_uv < TOP_VCORE_STOCK_UV + VSRAM_TEST_HEADROOM_UV)
 		return TOP_VCORE_STOCK_UV;
+	if (!mtk_pm_qos_request_active(&vsram_high_floor))
+		return min(vsram_uv - VSRAM_TEST_HEADROOM_UV,
+			   TOP_VCORE_NO_FLOOR_MAX_UV);
 
-	return min(vsram_uv - VSRAM_TEST_HEADROOM_UV, TOP_VCORE_MAX_UV);
+	return min(vsram_uv - VSRAM_HIGH_HEADROOM_UV, TOP_VCORE_MAX_UV);
 }
 
-static ssize_t dvfsrc_top_vcore_uv_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+/* The SPM slot is consumed on gear changes. Refresh an already held gear. */
+static int dvfsrc_refresh_top_vcore(struct mtk_dvfsrc *dvfsrc, int uv)
 {
-	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
-	u32 uv, selector, old_cmd, new_cmd;
+	struct mtk_pm_qos_request hold = {};
+	struct regulator *rail;
+	int sram_uv, old_uv, live_uv, ret;
+
+	if ((!vsram_override_active && !dvfsrc->suspend_vsram_uv) ||
+	    mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_VCORE_OPP) != VCORE_OPP_0 ||
+	    regulator_get_voltage(dvfsrc->vcore_power) == uv)
+		return 0;
+
+	if (!dvfsrc->vsram_test_power)
+		return -ENODEV;
+
+	mtk_pm_qos_add_request(&hold, MTK_PM_QOS_VCORE_OPP, VCORE_OPP_0);
+	sram_uv = regulator_get_voltage(dvfsrc->vsram_test_power);
+	old_uv = regulator_get_voltage(dvfsrc->vcore_power);
+	if (mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_VCORE_OPP) != VCORE_OPP_0 ||
+	    sram_uv < uv + VSRAM_TEST_HEADROOM_UV ||
+	    sram_uv < old_uv + VSRAM_TEST_HEADROOM_UV ||
+	    sram_uv > uv + VSRAM_TEST_MAX_GAP_UV ||
+	    sram_uv > old_uv + VSRAM_TEST_MAX_GAP_UV) {
+		ret = -EAGAIN;
+		goto out;
+	}
+	if (old_uv == uv) {
+		ret = 0;
+		goto out;
+	}
+
+	/* Drop the consumer vote after this write. SPM still owns DVFS. */
+	rail = regulator_get_optional(dvfsrc->dev, "vcore");
+	if (IS_ERR(rail)) {
+		ret = PTR_ERR(rail);
+		goto out;
+	}
+
+	ret = regulator_set_voltage(rail, uv, uv);
+	live_uv = regulator_get_voltage(rail);
+	if (ret || live_uv != uv) {
+		if (live_uv != old_uv &&
+		    (regulator_set_voltage(rail, old_uv, old_uv) ||
+		     regulator_get_voltage(rail) != old_uv))
+			dev_err(dvfsrc->dev, "could not restore live VCORE %d uV\n", old_uv);
+		if (!ret)
+			ret = -EIO;
+	}
+	regulator_put(rail);
+
+out:
+	mtk_pm_qos_remove_request(&hold);
+	return ret;
+}
+
+static int dvfsrc_set_top_vcore(struct mtk_dvfsrc *dvfsrc, u32 uv)
+{
+	struct device *dev = dvfsrc->dev;
+	u32 selector, old_cmd, new_cmd;
 	int ret;
 	long status;
 
-	if (kstrtou32(buf, 10, &uv))
-		return -EINVAL;
-	if (!uv)
-		uv = TOP_VCORE_STOCK_UV;
 	if (uv < TOP_VCORE_STOCK_UV || uv > TOP_VCORE_MAX_UV ||
 	    (uv - TOP_VCORE_BASE_UV) % TOP_VCORE_STEP_UV)
 		return -EINVAL;
 
 	selector = TOP_VCORE_SELECTOR(uv);
 
-	mutex_lock(&top_vcore_lock);
 	ret = dvfsrc_top_vcore_read_cmd(dvfsrc, &old_cmd);
 	if (ret)
-		goto out;
+		return ret;
 
-	if (uv > TOP_VCORE_STOCK_UV && (int)uv > dvfsrc_top_vcore_limit(dvfsrc)) {
-		ret = -ERANGE;
-		goto out;
-	}
-	if (old_cmd == (TOP_VCORE_PMIC_REG | selector))
-		goto out;
-
-	status = mt6765_spm_write_pwrap_cmd(TOP_VCORE_CMD, selector);
-	ret = dvfsrc_top_vcore_read_cmd(dvfsrc, &new_cmd);
-	if (status || ret || new_cmd != (TOP_VCORE_PMIC_REG | selector)) {
-		if (spm_read(dvfsrc, SPM_DVFS_CMD0) != old_cmd) {
-			mt6765_spm_write_pwrap_cmd(TOP_VCORE_CMD, old_cmd & 0x7f);
-			if (spm_read(dvfsrc, SPM_DVFS_CMD0) != old_cmd)
-				dev_err(dev, "failed to restore VCORE command slot 0\n");
+	if (uv > TOP_VCORE_STOCK_UV && (int)uv > dvfsrc_top_vcore_limit(dvfsrc))
+		return -ERANGE;
+	if (old_cmd != (TOP_VCORE_PMIC_REG | selector)) {
+		status = mt6765_spm_write_pwrap_cmd(TOP_VCORE_CMD, selector);
+		ret = dvfsrc_top_vcore_read_cmd(dvfsrc, &new_cmd);
+		if (status || ret || new_cmd != (TOP_VCORE_PMIC_REG | selector)) {
+			dev_warn(dev, "top VCORE update failed, firmware status %ld\n", status);
+			ret = status == SIP_SVC_E_NOT_SUPPORTED ? -EOPNOTSUPP : -EIO;
+			goto restore_cmd;
 		}
-		dev_warn(dev, "top VCORE update failed, firmware status %ld\n", status);
-		ret = status == SIP_SVC_E_NOT_SUPPORTED ? -EOPNOTSUPP : -EIO;
 	}
 
-out:
+	ret = dvfsrc_refresh_top_vcore(dvfsrc, uv);
+	if (!ret)
+		return 0;
+
+restore_cmd:
+	if (spm_read(dvfsrc, SPM_DVFS_CMD0) != old_cmd) {
+		mt6765_spm_write_pwrap_cmd(TOP_VCORE_CMD, old_cmd & 0x7f);
+		if (spm_read(dvfsrc, SPM_DVFS_CMD0) != old_cmd)
+			dev_err(dev, "failed to restore VCORE command slot 0\n");
+	}
+	return ret;
+}
+
+static ssize_t dvfsrc_top_vcore_uv_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	u32 uv;
+	int ret;
+
+	if (kstrtou32(buf, 10, &uv))
+		return -EINVAL;
+
+	mutex_lock(&top_vcore_lock);
+	if (dvfsrc->suspend_vsram_uv) {
+		ret = -EBUSY;
+	} else {
+		ret = dvfsrc_set_top_vcore(dvfsrc, uv ?: TOP_VCORE_STOCK_UV);
+		if (!ret && dvfsrc->gpu_rail_restore_failed) {
+			ret = mt6765_gpufreq_hold_stock_ceiling(false);
+			if (!ret)
+				dvfsrc->gpu_rail_restore_failed = false;
+		}
+	}
 	mutex_unlock(&top_vcore_lock);
+
 	if (ret)
 		return ret;
 
@@ -261,32 +352,6 @@ static ssize_t dvfsrc_top_vcore_max_uv_show(struct device *dev,
 	return scnprintf(buf, PAGE_SIZE, "%d\n", max_uv);
 }
 
-static int dvfsrc_vsram_test_floor_for_voltage(int uv)
-{
-	return uv > VSRAM_TEST_FLOOR_UV + VSRAM_TEST_MAX_GAP_UV ?
-		VCORE_OPP_0 : VCORE_OPP_1;
-}
-
-static void dvfsrc_vsram_test_set_floor(int opp)
-{
-	if (opp == vsram_test_floor_opp)
-		return;
-
-	if (mtk_pm_qos_request_active(&vsram_test_floor))
-		mtk_pm_qos_update_request(&vsram_test_floor, opp);
-	else
-		mtk_pm_qos_add_request(&vsram_test_floor, MTK_PM_QOS_VCORE_OPP, opp);
-	vsram_test_floor_opp = opp;
-}
-
-static void dvfsrc_vsram_test_release(struct mtk_dvfsrc *dvfsrc)
-{
-	mtk_pm_qos_remove_request(&vsram_test_floor);
-	vsram_test_floor_opp = VCORE_OPP_UNREQ;
-	devm_regulator_put(dvfsrc->vsram_test_power);
-	dvfsrc->vsram_test_power = NULL;
-}
-
 static ssize_t dvfsrc_vsram_test_uv_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
@@ -304,30 +369,24 @@ static ssize_t dvfsrc_vsram_test_uv_show(struct device *dev,
 				regulator_get_voltage(dvfsrc->vsram_test_power),
 				regulator_get_voltage(dvfsrc->vcore_power),
 				mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_VCORE_OPP),
-				mtk_pm_qos_request_active(&vsram_test_floor),
+				mtk_pm_qos_request_active(&vsram_high_floor),
 				VSRAM_TEST_MAX_UV, VSRAM_TEST_HEADROOM_UV);
 	mutex_unlock(&top_vcore_lock);
 
 	return ret;
 }
 
-static ssize_t dvfsrc_vsram_test_uv_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
+static int dvfsrc_set_vsram(struct mtk_dvfsrc *dvfsrc, u32 uv)
 {
-	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
-	u32 uv, cmd;
-	int old_uv, programmed_uv, live_uv, levels, ret;
-	int old_floor, new_floor, transition_floor;
+	struct device *dev = dvfsrc->dev;
+	u32 cmd;
+	int old_uv, programmed_uv, live_uv, levels, gear, headroom, ret;
+	bool added_floor = false;
 
-	if (kstrtou32(buf, 10, &uv))
-		return -EINVAL;
-	if (!uv)
-		uv = VSRAM_TEST_STOCK_UV;
 	if (uv < VSRAM_TEST_STOCK_UV || uv > VSRAM_TEST_MAX_UV ||
 	    (uv - VSRAM_TEST_STOCK_UV) % TOP_VCORE_STEP_UV)
 		return -EINVAL;
 
-	mutex_lock(&top_vcore_lock);
 	ret = dvfsrc_top_vcore_read_cmd(dvfsrc, &cmd);
 	if (ret)
 		goto out;
@@ -335,18 +394,20 @@ static ssize_t dvfsrc_vsram_test_uv_store(struct device *dev,
 	if (ret)
 		goto out;
 
-	old_floor = vsram_test_floor_opp;
 	old_uv = regulator_get_voltage(dvfsrc->vsram_test_power);
 	if (old_uv < VSRAM_TEST_STOCK_UV || old_uv > VSRAM_TEST_MAX_UV ||
-	    (old_floor == VCORE_OPP_UNREQ && old_uv != VSRAM_TEST_STOCK_UV)) {
+	    (!vsram_override_active && old_uv != VSRAM_TEST_STOCK_UV)) {
 		ret = -EOPNOTSUPP;
 		goto out;
 	}
-	if (uv == VSRAM_TEST_STOCK_UV && old_floor == VCORE_OPP_UNREQ)
+	if ((int)uv == old_uv && (uv != VSRAM_TEST_STOCK_UV ||
+				  !vsram_override_active))
 		goto out;
 
-	programmed_uv = TOP_VCORE_BASE_UV + (cmd & 0x7f) * TOP_VCORE_STEP_UV;
-	if (programmed_uv > min_t(int, old_uv, uv) - VSRAM_TEST_HEADROOM_UV) {
+	programmed_uv = dvfsrc_vcore_cmd_uv(cmd);
+	headroom = programmed_uv > TOP_VCORE_NO_FLOOR_MAX_UV ?
+		VSRAM_HIGH_HEADROOM_UV : VSRAM_TEST_HEADROOM_UV;
+	if (programmed_uv > min_t(int, old_uv, uv) - headroom) {
 		ret = -ERANGE;
 		goto out;
 	}
@@ -357,19 +418,30 @@ static ssize_t dvfsrc_vsram_test_uv_store(struct device *dev,
 		goto out;
 	}
 
-	new_floor = dvfsrc_vsram_test_floor_for_voltage(uv);
-	/* Raise the floor before raising SRAM. Relax it after SRAM falls. */
-	transition_floor = min3(old_floor, new_floor,
-				dvfsrc_vsram_test_floor_for_voltage(old_uv));
-	dvfsrc_vsram_test_set_floor(transition_floor);
+	/* Above 1 V, gear 3 would exceed the permitted VSRAM to VCORE spread. */
+	if (max_t(int, old_uv, uv) > VSRAM_NO_FLOOR_MAX_UV) {
+		if (mtk_dvfsrc_vcore_uv_table(VCORE_OPP_2) != VCORE_SRAM_FLOOR_UV ||
+		    max_t(int, old_uv, uv) > VCORE_SRAM_FLOOR_UV + VSRAM_TEST_MAX_GAP_UV) {
+			ret = -EOPNOTSUPP;
+			goto out;
+		}
+		if (!mtk_pm_qos_request_active(&vsram_high_floor)) {
+			mtk_pm_qos_add_request(&vsram_high_floor,
+					       MTK_PM_QOS_VCORE_OPP, VCORE_OPP_2);
+			added_floor = true;
+		}
+		gear = mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_VCORE_OPP);
+		if (gear < VCORE_OPP_0 || gear > VCORE_OPP_2) {
+			ret = -EAGAIN;
+			goto release_floor;
+		}
+	}
 
 	live_uv = regulator_get_voltage(dvfsrc->vcore_power);
-	if (mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_VCORE_OPP) > transition_floor ||
-	    live_uv < VSRAM_TEST_FLOOR_UV ||
-	    live_uv < max_t(int, old_uv, uv) - VSRAM_TEST_MAX_GAP_UV ||
+	if (live_uv < max_t(int, old_uv, uv) - VSRAM_TEST_MAX_GAP_UV ||
 	    live_uv > min_t(int, old_uv, uv) - VSRAM_TEST_HEADROOM_UV) {
 		ret = -EAGAIN;
-		goto restore_floor;
+		goto release_floor;
 	}
 
 	ret = regulator_set_voltage(dvfsrc->vsram_test_power, uv, uv);
@@ -377,33 +449,167 @@ static ssize_t dvfsrc_vsram_test_uv_store(struct device *dev,
 		if (regulator_get_voltage(dvfsrc->vsram_test_power) != old_uv)
 			regulator_set_voltage(dvfsrc->vsram_test_power, old_uv, old_uv);
 		if (regulator_get_voltage(dvfsrc->vsram_test_power) != old_uv) {
-			/* Retain the floor and block suspend after a failed rollback. */
+			/* Block suspend while the SRAM regulator is in an unknown state. */
+			vsram_override_active = true;
 			dev_err(dev, "VSRAM test could not restore %d uV\n", old_uv);
 			ret = -EIO;
 			goto out;
 		}
 		if (!ret)
 			ret = -EIO;
-		goto restore_floor;
+		goto release_floor;
 	}
 
-	if (uv == VSRAM_TEST_STOCK_UV)
-		dvfsrc_vsram_test_release(dvfsrc);
-	else
-		dvfsrc_vsram_test_set_floor(new_floor);
-	goto out;
+	if (uv <= VSRAM_NO_FLOOR_MAX_UV &&
+	    mtk_pm_qos_request_active(&vsram_high_floor))
+		mtk_pm_qos_remove_request(&vsram_high_floor);
 
-restore_floor:
-	if (old_floor == VCORE_OPP_UNREQ)
-		dvfsrc_vsram_test_release(dvfsrc);
-	else
-		dvfsrc_vsram_test_set_floor(old_floor);
+	vsram_override_active = uv != VSRAM_TEST_STOCK_UV;
+	if (!vsram_override_active) {
+		devm_regulator_put(dvfsrc->vsram_test_power);
+		dvfsrc->vsram_test_power = NULL;
+	}
+	return 0;
+
+release_floor:
+	if (added_floor && old_uv <= VSRAM_NO_FLOOR_MAX_UV)
+		mtk_pm_qos_remove_request(&vsram_high_floor);
 out:
+	return ret;
+}
+
+static ssize_t dvfsrc_vsram_test_uv_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	u32 uv;
+	int ret;
+
+	if (kstrtou32(buf, 10, &uv))
+		return -EINVAL;
+
+	mutex_lock(&top_vcore_lock);
+	ret = dvfsrc->suspend_vsram_uv ? -EBUSY :
+		dvfsrc_set_vsram(dvfsrc, uv ?: VSRAM_TEST_STOCK_UV);
 	mutex_unlock(&top_vcore_lock);
+
 	if (ret)
 		return ret;
 
 	return count;
+}
+
+/* PM prepare runs before tasks freeze. Post-suspend runs with the PMIC awake. */
+static void dvfsrc_resume_gpu_rails(struct mtk_dvfsrc *dvfsrc)
+{
+	int ret;
+
+	if (!dvfsrc->suspend_vsram_uv)
+		return;
+
+	ret = dvfsrc_set_vsram(dvfsrc, dvfsrc->suspend_vsram_uv);
+	if (ret) {
+		dev_err(dvfsrc->dev, "GPU resume VSRAM restore failed: %d\n", ret);
+		goto stock;
+	}
+
+	ret = dvfsrc_set_top_vcore(dvfsrc, dvfsrc->suspend_vcore_uv);
+	if (ret) {
+		dev_err(dvfsrc->dev, "GPU resume VCORE restore failed: %d\n", ret);
+		goto stock;
+	}
+
+	ret = mt6765_gpufreq_hold_stock_ceiling(false);
+	if (!ret) {
+		dvfsrc->gpu_rail_restore_failed = false;
+		goto out;
+	}
+	dev_err(dvfsrc->dev, "GPU resume ceiling restore failed: %d\n", ret);
+
+stock:
+	dvfsrc->gpu_rail_restore_failed = true;
+	if (dvfsrc_set_top_vcore(dvfsrc, TOP_VCORE_STOCK_UV) ||
+	    dvfsrc_set_vsram(dvfsrc, VSRAM_TEST_STOCK_UV))
+		dev_err(dvfsrc->dev, "GPU resume stock rail recovery failed\n");
+out:
+	dvfsrc->suspend_vsram_uv = 0;
+}
+
+static int dvfsrc_prepare_gpu_rails(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 cmd;
+	int core_uv, sram_uv, ret;
+
+	ret = dvfsrc_top_vcore_read_cmd(dvfsrc, &cmd);
+	if (ret)
+		return vsram_override_active ? ret : 0;
+
+	core_uv = dvfsrc_vcore_cmd_uv(cmd);
+	if (!vsram_override_active && core_uv == TOP_VCORE_STOCK_UV)
+		return 0;
+
+	ret = dvfsrc_vsram_test_get_power(dvfsrc);
+	if (ret)
+		return ret;
+	sram_uv = regulator_get_voltage(dvfsrc->vsram_test_power);
+	if (sram_uv < VSRAM_TEST_STOCK_UV || sram_uv > VSRAM_TEST_MAX_UV)
+		return -EIO;
+
+	ret = mt6765_gpufreq_hold_stock_ceiling(true);
+	if (ret) {
+		if (!dvfsrc->gpu_rail_restore_failed)
+			mt6765_gpufreq_hold_stock_ceiling(false);
+		return ret;
+	}
+
+	dvfsrc->suspend_vcore_uv = core_uv;
+	dvfsrc->suspend_vsram_uv = sram_uv;
+	ret = dvfsrc_set_top_vcore(dvfsrc, TOP_VCORE_STOCK_UV);
+	if (!ret)
+		ret = dvfsrc_set_vsram(dvfsrc, VSRAM_TEST_STOCK_UV);
+	if (ret)
+		dvfsrc_resume_gpu_rails(dvfsrc);
+
+	return ret;
+}
+
+static int dvfsrc_gpu_rail_pm_notify(struct notifier_block *nb,
+		unsigned long event, void *unused)
+{
+	struct mtk_dvfsrc *dvfsrc;
+	int ret = 0;
+
+	dvfsrc = container_of(nb, struct mtk_dvfsrc, gpu_rail_pm_notifier);
+	mutex_lock(&top_vcore_lock);
+	if (event == PM_SUSPEND_PREPARE) {
+		ret = dvfsrc_prepare_gpu_rails(dvfsrc);
+		if (ret)
+			dev_err(dvfsrc->dev, "GPU suspend stock rail preparation failed: %d\n",
+				ret);
+	} else if (event == PM_POST_SUSPEND) {
+		dvfsrc_resume_gpu_rails(dvfsrc);
+	}
+	mutex_unlock(&top_vcore_lock);
+
+	return notifier_from_errno(ret);
+}
+
+int dvfsrc_gpu_rail_pm_register(struct mtk_dvfsrc *dvfsrc)
+{
+	int ret;
+
+	dvfsrc->gpu_rail_pm_notifier.notifier_call = dvfsrc_gpu_rail_pm_notify;
+	ret = register_pm_notifier(&dvfsrc->gpu_rail_pm_notifier);
+	if (ret)
+		dvfsrc->gpu_rail_pm_notifier.notifier_call = NULL;
+
+	return ret;
+}
+
+void dvfsrc_gpu_rail_pm_unregister(struct mtk_dvfsrc *dvfsrc)
+{
+	if (dvfsrc->gpu_rail_pm_notifier.notifier_call)
+		unregister_pm_notifier(&dvfsrc->gpu_rail_pm_notifier);
 }
 
 int dvfsrc_vsram_test_suspend(struct device *dev)
@@ -411,21 +617,33 @@ int dvfsrc_vsram_test_suspend(struct device *dev)
 	int ret = 0;
 
 	mutex_lock(&top_vcore_lock);
-	if (mtk_pm_qos_request_active(&vsram_test_floor))
+	if (vsram_override_active)
 		ret = -EBUSY;
 	mutex_unlock(&top_vcore_lock);
 
 	return ret;
 }
 
+static ssize_t dvfsrc_gpu_rail_pm_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+		IS_ENABLED(CONFIG_SUSPEND) &&
+		dvfsrc->gpu_rail_pm_notifier.notifier_call != NULL);
+}
+
 static DEVICE_ATTR_RW(dvfsrc_vsram_test_uv);
 static DEVICE_ATTR_RW(dvfsrc_top_vcore_uv);
 static DEVICE_ATTR_RO(dvfsrc_top_vcore_max_uv);
+static DEVICE_ATTR_RO(dvfsrc_gpu_rail_pm);
 
 static struct attribute *dvfsrc_top_vcore_attrs[] = {
 	&dev_attr_dvfsrc_top_vcore_uv.attr,
 	&dev_attr_dvfsrc_top_vcore_max_uv.attr,
 	&dev_attr_dvfsrc_vsram_test_uv.attr,
+	&dev_attr_dvfsrc_gpu_rail_pm.attr,
 	NULL,
 };
 
@@ -658,8 +876,8 @@ static void dvfsrc_force_opp(struct mtk_dvfsrc *dvfsrc, u32 opp)
 {
 #ifdef CONFIG_MACH_MT6765
 	mutex_lock(&top_vcore_lock);
-	if (mtk_pm_qos_request_active(&vsram_test_floor)) {
-		dev_warn(dvfsrc->dev, "cannot force DVFSRC while VSRAM test is active\n");
+	if (vsram_override_active || dvfsrc->suspend_vsram_uv) {
+		dev_warn(dvfsrc->dev, "cannot force DVFSRC while VSRAM override is active\n");
 		mutex_unlock(&top_vcore_lock);
 		return;
 	}

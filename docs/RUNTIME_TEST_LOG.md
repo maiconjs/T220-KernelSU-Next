@@ -633,3 +633,373 @@ it was tested here.
   A subsequent read measured 875 mV VCORE and 962.5 mV VSRAM,
   with the floor active. The planned gear cycle was skipped
   because the live rail had already reached the requested target.
+
+### Build #47 elevated VSRAM with stale live VCORE
+
+- On the SM-T227U running public r9, VSRAM read 1,000 mV,
+  and the SRAM guard was holding gear 0. The SPM top VCORE
+  slot read 900 mV while the regulator read 800 mV. This
+  reproduced the difference between programmed and live
+  voltage while the gear was held.
+- The GPU stress-test node reported `g_opp_stress_test_state = 0`.
+  KA's rail-test status referred to the elevated-VSRAM
+  guard, which holds a minimum VCORE and blocks suspend
+  while elevated. The inspection performed no rail writes.
+- Build #48 addresses this case. Hardware confirmation of
+  the live-voltage refresh is pending.
+
+### KA 267 to 268 on build #48
+
+- The SM-T227U was running #48 on November 27, 2026. KA 267
+  had saved a legacy per-bin voltage write and an 800 MHz
+  clock ceiling, but its boot settings contained no shared SRAM
+  or VCORE targets. CMD4 in the kernel dump encoded 650 mV.
+- KA 268 installed in place. The immediate reading showed
+  900 mV VSRAM, 800 mV programmed VCORE, and no SRAM vote.
+  Ordered boot restore with elevated SRAM and #49 remain
+  pending hardware validation.
+
+### Build #49 boot restore and screen-off observation
+
+- On 2026-11-27 at 15:59 EST, KA 268 boot replay on the
+  SM-T227U wrote 1,000 mV Shared VSRAM, 900 mV top VCORE,
+  then the 1,000 MHz GPU ceiling. The kernel acknowledged
+  both writes and read 900 mV live in gear 0. The SRAM floor
+  flag was clear.
+- After the user turned off the display, Android reported
+  Dozing. DVFS reached gear 3 at 650 mV live VCORE while
+  VSRAM was still 1,000 mV, the top slot stayed programmed at
+  900 mV, and the clock ceiling stayed at 1,000 MHz. This
+  confirms low-gear switching without a persistent SRAM vote.
+- The suspend service and kernel both reported zero attempts
+  and no failure. The screen-off observation did not exercise
+  the DVFSRC system-suspend callback. Captured logs are at
+  /home/legit-su/t227u-20261127-dvfs-rails-device.log.
+
+### Forced deep suspend on build #49
+
+- At 16:02 EST an ADB request for deep suspend with 1,000 mV
+  VSRAM and a 900 mV programmed VCORE reached device suspend.
+  10012000.dvfsrc:dvfsrc-debug returned -EBUSY (errno -16).
+  The kernel recorded one failed suspend and zero successes.
+- At 16:03 EST the stock control reduced the GPU ceiling to
+  680 MHz, reset top VCORE to 800 mV and then reset VSRAM to
+  900 mV. The deep-suspend write then succeeded. SPM reported
+  the modem CCIF0 wake source and the success count rose to one.
+  The cycle was brief. This run did not test elevated rails
+  inside deep suspend.
+- After wake the test restored 1,000 mV VSRAM, 900 mV programmed
+  VCORE and the 1,000 MHz ceiling. The KA settings database was
+  left intact. Capture is in
+  /home/legit-su/t227u-20261127-dvfs-rails-suspend.log.
+
+### Build #52 Asphalt load test with and without ZRAM
+
+- On November 27, 2026, KA 270 and build #52 ran both tests at
+  1,000 mV VSRAM, a 900 mV programmed VCORE slot and a
+  1,000 MHz GPU ceiling. Both traces reached the 1,000 MHz
+  OPP, with measured clocks near 1 GHz and 900 mV live VCORE
+  in gear 0. Other samples read 700 mV live in gear 1.
+  VSRAM was constant in the sampled data.
+- The first boot replay had been canceled. ZRAM disksize was
+  zero and no swap was active. Android lowmemorykiller killed
+  the foreground Asphalt process, PID 13003, at 16:31:40 EST
+  when the low watermark was breached and memory was thrashing.
+  The kill reported 1,375,924 KiB RSS and zero swap for the process.
+  Activity Manager recorded LOW_MEMORY.
+- The retry ran with 2,040 MiB configured ZRAM, LZ4, and a
+  16,384-byte loaded dictionary. Observed peak swap use was
+  680,448 KiB (about 664 MiB). The game process, PID 16792,
+  exited at 16:34:34 EST with EXIT_SELF and status 0.
+- Local traces in the Windows workspace are
+  t227u-asphalt-rails-20261127-162931.log (early first run),
+  t227u-asphalt-live-20261127-163018.log (first load),
+  and t227u-asphalt-zram-20261127-163343.log (retry).
+
+## 2026-11-27 Reflex and SSPM CPU policy floors on build #54
+
+- Live SM-T227U identified itself as build #54. KA's little-cluster
+  driver floor read 400 MHz. The big cluster has no separate procfs
+  user-floor setter. Linux reported 2550 MHz and 1900 MHz as the
+  effective policy minimums for the big and little clusters.
+- An isolated `power/cpu_frequency_limits` trace caught
+  `ipi_cpu_dvfs_rt` writing both raised floors about every 20 ms.
+  PPM simultaneously reported final base indexes 17 and 20
+  (900 MHz and 400 MHz). The vendor IPI log format has a four-bit
+  base field, so those values arrive as indexes 1 and 4, which
+  exactly match the raised floors in the expanded tables. The
+  receiver copies those indexes into both the DVFS state and
+  Linux cpufreq policy. This code was already in the source
+  before the Reflex port.
+- Scoped sysfs bounds writes were accepted and overwritten. Restored
+  the original sysfs modes, Reflex governor, rate limits and weight.
+  The little-cluster driver floor remained 400 MHz.
+- In a schedutil/Reflex/Reflex/schedutil run with the broken bounds
+  held constant, the hardware PLL read 2382 MHz on the big cluster
+  in all 288 samples. The little-cluster PLL averaged 1418 MHz on
+  schedutil and 1650 MHz on Reflex during 48 idle samples per governor.
+  During paired 80 ms bursts it averaged 1418 MHz and 1617 MHz
+  respectively (96 samples per governor). The governor comparison
+  still includes the faulty shared policy and is not a clean
+  characterization of Reflex at the stock bounds.
+- Any code fix needs to keep full-width policy bounds in the
+  application processor, preserve the firmware packet layout and
+  thermal limits, and validate the actual PLL against both ends of
+  the table. Kernel code and build outputs were not changed.
+  Raw captures are `reflex-pll-ab-20261127.log` and
+  `reflex-sspm-floor-trace-20261127.log` in the Windows workspace.
+
+## 2026-11-27 CPU peak verification on SM-T227U build #56
+
+- Build #56 booted. Both CPU policy minimums matched the genuine
+  idle bins at 900 and 400 MHz. The requested proc caps were
+  2600 and 2300 MHz, but the effective Linux caps initially read
+  2501 and 1800 MHz.
+- A short paired, CPU-pinned load with temporarily raised Linux
+  caps showed Linux reporting both peaks while direct PLL reads
+  showed 1300 MHz big and 1799 MHz little.
+- A separate test pinned each policy briefly to its requested peak
+  using the driver endpoints. The SSPM limit and WFI requests and
+  current-index fields all reported slot zero on both clusters.
+  This produced the same PLL readbacks, corroborated by hardware
+  performance counters at 1299 and 1799 million cycles per second.
+  Both advertised peaks therefore failed the hardware clock test.
+- Restored the requested 900 and 400 MHz floors and the original
+  effective caps. Raw runs are in the Windows workspace under
+  `reflex-peaks*56-*.log`. The SSPM result needs review before
+  another kernel build.
+
+## 2026-11-27 SM-T227U build #60 CPU and power baseline
+
+- Android booted build #60 (`bc5a6454c`, `E:/T227U-PPM.zip`).
+  With schedutil at boot, Linux reported 900–2501 MHz big and
+  400–1800 MHz little. Reflex and the user's 2600/2300 MHz ceiling
+  requests were present after KA applied. Both policy floors returned
+  to 900/400 MHz after load. PPM can still temporarily raise an
+  effective minimum during load.
+- A pinned workload tested both governors with PPM allowing slot
+  zero, the full requested 2600/2300 MHz ceilings, and both thermal
+  and power-throttle policies inactive. Battery-current policy
+  (DLPT) was active and allowed slot zero on both clusters.
+- With Linux reporting 2600/2300 MHz under schedutil, the PLL read
+  1250/1799 MHz, and performance counters measured 1249/1797
+  million cycles per second. With Reflex, the PLL read 2382/1799
+  MHz, and counters measured 2393/1796 million cycles per second.
+  Firmware reported slot zero during the unrestricted run. Both
+  advertised peaks still fail physical clock verification.
+- Thermal subsequently set a 2000 mW CPU PPM limit at
+  a sampled Linux thermal-zone temperature of 64.2 °C. PPM imposed
+  maximum index 2 on both clusters, corresponding to Linux caps
+  of 2501/2100 MHz. The forced test ran inside those limits and
+  measured 2279/1578 MHz at the PLL and 2269/1578 million cycles
+  per second. It verifies active thermal arbitration and cannot
+  independently validate an unrestricted slot-zero transition.
+- The test restored Reflex, the 900/400 MHz driver floors and
+  2600/2300 MHz requests. Effective ceilings still showed the
+  active thermal cap at exit. Runtime adaptive profile 0
+  configured a 2000 mW initial combined budget and maximum
+  CPU/GPU model budgets of 2000/1416 mW. Runtime GPU maximum
+  is derived from the power table. The test made no power-budget
+  or voltage writes.
+- Windows workspace captures are `ppm60-baseline-20261127.log`
+  and `ppm60-peaks-20261127.log`.
+
+### Build #60 Asphalt race and post-race thermal soak
+
+- Read-only capture began at 22:20:00 EST. The user reported the
+  menu at 22:21:46, map loading at 22:22:07, the race underway at
+  22:22:58, and completion at 22:24:03. The game stayed running
+  for a post-race demo soak. Both governors remained Reflex.
+- In 24 samples between the confirmed race and completion, the
+  direct CPU PLL reported 2279 MHz big and 1401.5–1578 MHz little.
+  Linux effective ceilings were 2501/2100 MHz with the thermal
+  PPM policy active at 2000 mW. The live CPU trip table binds
+  `cpu_adaptive_0` at 65 °C. Its 75 °C control target is separate.
+  The race samples were 69.7–75.0 °C (72.0 °C mean). DLPT
+  allowed both CPU top slots and power throttling was inactive
+  in the PPM snapshots.
+- The GPU sampled at the user ceiling of 1000 MHz in 22/24
+  race samples. Independent ABIST samples corroborated the clock
+  at roughly 1000 MHz. GED reported up to 100% utilization.
+  The GPU driver reported no tightened limit index. A loaded
+  snapshot read 887.5 mV VCORE and 987.5 mV VSRAM in gear 0.
+  ZRAM had approximately 1.33 GiB used just after the race.
+- All readings were taken with the existing device settings.
+  No rail, thermal, frequency, swap or app settings were changed
+  during the game capture. The Windows workspace retains
+  `ppm60-game-20261127.log`, `ppm60-game-ppm-20261127.log`,
+  `ppm60-game-events-20261127.log`,
+  `ppm60-game-settings-20261127.log`, and
+  `ppm60-game-soak-20261127.log`.
+- The user closed the demo at 22:25:47. The post-race high-rate
+  capture reached 77.0 °C at the CPU sensor. The supplemental
+  soak trace reached 50 °C at the AP sensor and 31 °C at the
+  battery sensor. The GPU continued to reach 1000 MHz at up to
+  100% GED utilization. The GPU limit index stayed at zero.
+  CPU thermal PPM stayed at 2000 mW and maximum index 2 on both
+  clusters throughout the supplemental trace up to demo close.
+  No additional cap step was observed in this short soak. The
+  run does not establish a long-duration thermal equilibrium.
+
+### Build #60 Asphalt at 85% render scale
+
+- Android 14 Game Mode custom scaling applied to
+  `com.gameloft.android.ANMP.GloftA9HM` using
+  `cmd game set --downscale 0.85`. Initial state was Standard
+  mode with no intervention. No FPS override was installed.
+  After app restart, SurfaceFlinger showed a 1139 x 680
+  game buffer, composed by HWC to 1340 x 800. The backbuffer
+  contained 27.75% fewer pixels.
+- Using the game SurfaceView's present timestamps and dropping
+  duplicate entries from overlapping history windows, the
+  22:30:04–22:31:25 active gameplay window contained 2669
+  presented frames over 82.46 seconds (32.36 FPS). Median,
+  p95 and p99 intervals were 33.23, 49.88 and 99.73 ms.
+- In the same active window, 24 samples showed mean GED GPU
+  utilization of 84.7%, with the GPU at 975–1000 MHz. CPU
+  temperature peaked at 74.8 °C, and ZRAM used up to 1018 MiB
+  in that window. The user reported a visibly better experience.
+  The earlier native test logged clocks and temperatures but did
+  not log frame times or continuous GED utilization. A quantified
+  FPS gain still needs a paired run on the same map with matched
+  start temperature and app state.
+- Windows workspace logs are `ppm60-game-scale85-20261127.log`,
+  `ppm60-game-scale85-frames-20261127.log` and
+  `ppm60-game-scale85-events-20261127.log`. KA 274 exposes the
+  same platform control on the GPU page. No kernel changes were
+  needed for app render scaling.
+
+### PowerVR mobile FSR standalone test on build #60
+
+- The live renderer is Imagination PowerVR Rogue GE8320, GLES
+  3.2 driver 1.13@5776728. The standalone launcher APK tests
+  atyuwen's fused EASU/RCAS shader and hardware-texture bilinear
+  with the same 1139 × 680 input and 1340 × 800 RGBA8 output.
+- The source is Windows workspace `fsr-powerbench`,
+  `codex/fsr-powerbench` commit `623e87b`. The signed standalone
+  APK is `E:/FSR-Bench.apk` with SHA-256
+  `1d39da7dd7540a98d1a9f5e6780e3e70a80fc820ac2e8502967a05ff8e7daef0`.
+  Both shaders compiled on device and the independent framebuffer
+  readbacks differed and repeated exactly on the built-in chart.
+- The test used synchronized GLES draw and GPU completion, since
+  valid timer query data were unavailable. The launch test had
+  2.13 ms bilinear and 10.65 ms FSR medians. The button retest
+  had 2.48 ms bilinear and 11.08 ms FSR medians. The respective
+  median penalties were 8.52 and 8.60 ms. See the standalone
+  README for p95 values and reproducible build instructions.
+- This was an isolated draw comparison. No Android compositor
+  code, Asphalt render scale, KA setting, or kernel changed.
+- v1.1 (`2b5c46e`) supersedes that initial APK. It uploads the
+  source in the draw callback, where the EGL context is current.
+  The first build could retain the old texture after returning
+  from the system image picker. The live picker test in v1.1
+  changed both framebuffer CRCs from the default chart values.
+  The final APK SHA-256 is
+  `2f356482ca5397f6f7004919d1822458e5d3d13d518982a21763a302b58e8935`.
+  Chart medians were 2.20 ms bilinear and 10.72 ms fused FSR.
+  Imported-image medians were 2.42 ms and 7.80 ms respectively.
+
+### PowerVR FSR optimization and GSR comparison
+
+- Standalone v1.2 source `bdbf647` tested a twelve-tap RGB-fetch
+  implementation, a four-tap edge-adaptive filter and sharpening
+  with bilinear upscale. On the chart the RGB variant differed
+  from mobile FSR by at most one 8-bit channel level. Four-tap
+  saved roughly 2.5 ms with mean absolute channel error 2.84 and
+  maximum 152 levels. A distance-polynomial refactor added
+  rounding differences without a repeatable gain and was reverted.
+- The gist discussion suggested Qualcomm GSR 1. Standalone v1.3
+  source `59a0004` uses its portable GLES fragment shader from
+  upstream `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e`. On
+  PowerVR GE8320 at 1139 × 680 to 1340 × 800, launch and button
+  repeats gave 5.47–5.58 ms synchronized-draw medians for GSR 1,
+  compared with 10.79–10.93 ms for the original fused FSR and
+  2.22–2.39 ms for GPU bilinear. GSR output CRC was 8e6235b0 in
+  both runs. These are offscreen draw times without HWC or Asphalt.
+- v1.3 was installed and checked through the UI. Local artifact
+  `E:/FSR-Opt.apk` SHA-256
+  `b9088b9e40d8087a9a1f2785d8bc6487fe01acc3dcf8e8444c8b822dffbac259`.
+
+## 2026-11-29 · Build #60 Reflex and schedutil low-frequency residency
+
+- Running SM-T227U kernel `4.19.191-28847731-abT227USQSCEYE2 #60`
+  from `bc5a6454c`. Both policies exposed normal 900/400 MHz minima
+  and opt-in 2600/2300 MHz maxima. PPM traced the same bounds
+  throughout the governor A/B. The hard-user and UT frequency limit
+  controls had no forced indexes.
+- Both governors requested the 900/400 MHz minima. The five-second
+  Reflex window reported 79.6% big and 86.9% little idle time. Linux
+  frequency residency remained at 2550 MHz and above on big and
+  1900 MHz and above on little. The schedutil window reported
+  97.5% big and 98.0% little idle time with the same high residency
+  ranges. This is an idle-path diagnosis. The windows differed in
+  system activity, so they do not rank the governors.
+- The shared `mt_cpufreq_set_by_wfi_load_cluster()` clamps requests
+  to index 15 of the expanded Linux table (1085/846 MHz), then
+  `cpuhvfs_set_dvfs()` writes a four-bit firmware slot index.
+  `cpuhvfs_pvt_tbl_create()` loads a separate sixteen-row PVT table
+  into SRAM. Live SRAM showed 2501 to 900 MHz big and 1800 to 400 MHz
+  little, alongside the 18-row and 21-row Linux tables. WFI and PPM
+  need a consistent translation at that boundary.
+- A temporary limit through the supported KA proc interface pinned
+  both clusters to slot 15. Firmware returned slot 15 for both.
+  Linux displayed 1085/846 MHz, while PLL readback stayed at
+  899500/399875 kHz. Pinning the published 900/400 MHz rows put
+  indexes 17/20 in the PPM mailbox. Firmware returned 1/4, Linux
+  displayed 2550/1900 MHz, and PLL readback settled at
+  2382000/1401500 kHz. The #60 guard kept the Linux limits intact
+  while the firmware still wrapped the requests. The direct sysfs
+  ceiling write was blocked by the tablet's read-only file mode.
+- Restored and read back Reflex on both clusters, the 900/400 MHz
+  floors, and the 2600/2300 MHz ceilings. No kernel build or code
+  change was made.
+- Raw captures in the Windows workspace:
+  `reflex-downclock-20261129-201946.log`,
+  `gov-idle-ab-20261129-202029.log`,
+  `gov-sspm-lowbins-proc-20261129-202316.log`, and
+  `gov-sspm-table-20261129.log`.
+
+## 2026-11-29 · Build #61 hardware validation
+
+- TWRP installed `T227-61.zip` with updater `RC=0`. Android completed
+  boot on `#61`, source `e4e4fc3d0`. The running Linux and SSPM PVT
+  table entries matched across all 16 slots per cluster. The raw
+  PVT contains 2600/2300 MHz in slot 0 with both dividers set to 1,
+  2501/1800 MHz in slot 1, and 900/400 MHz in slot 15.
+- Reflex and schedutil both reached 899500/399875 kHz by PLL when
+  Linux and SSPM selected idle slot 15. Intermediate requests
+  of 1617000/1138000 kHz held PLL reads of 1616000/1137500 kHz.
+  PMU independently measured approximately 1.61/1.14 GHz at those
+  intermediate requests. These verify representative lower slots
+  and the shared floor mapping.
+- Explicit opt-in selected slot 0 for both clusters, and the PPM
+  mailbox was `0:0` for both under a pinned peak. The thermal budget
+  reported zero and inactive. Linux reported 2600/2300 MHz during
+  the test. The pinned schedutil workloads measured approximately
+  1.61/0.59 GHz by PMU. Reflex measured approximately 1.61/1.80 GHz.
+  Those runs did not reach the requested physical peaks.
+- A temporary PPM hard cap held Linux at 1944/1226 MHz and returned
+  PLL 1943000/1225500 kHz, confirmed by PMU. Clearing the cap returned
+  software peak requests and firmware slot 0. Original governor
+  settings and requested limits were restored.
+- A stock-to-peak test on one cluster at a time also showed firmware
+  slot 0 while a PLL could retain an earlier operating point. A
+  separate capture under the user's live Reflex settings observed
+  Linux 2600/2300 MHz and repeated PLL results of 1300000/574750 kHz.
+  The ratios are consistent with dividing the peak VCO values by
+  2 and 4 respectively, despite the divide-by-one PVT entries.
+  SSPM's PLL transition and divider application remain unverified.
+  Preserve this build as a test candidate. It verifies the lower
+  slot and PPM fix. Physical peak validation failed.
+- Evidence in the Windows workspace directory
+  `sspm61-live-20261129-203547`: `recovery.log`,
+  `clock-test.log`, `adjacent-peak.log`, `user-peak-readback.log`.
+
+### User game test
+
+The user reported the game test passed and requested a kernel release.
+Kernel Adiutor's overlay showed 2600/2300 MHz. Its CPU readout uses the
+kernel's `cpuinfo_cur_freq`, which the MediaTek driver resolves through
+the reported OPP index. One paired read showed 2600/2300 MHz from the
+overlay's source and 2279/1799 MHz from the PLL. The game-test result
+and the separate physical OC peak limitation both apply to the release.

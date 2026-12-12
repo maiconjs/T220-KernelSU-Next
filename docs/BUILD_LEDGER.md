@@ -1233,3 +1233,513 @@ FM reception is outside the supported feature list for this device.
   Release assets include KA 267, the identical standalone
   Manager APK, the trainer, and SHA256SUMS.txt. Build #47
   boot and the new extremes remain pending device validation.
+
+### K-20261122-48-VCORE-REFRESH
+
+- Packaged 2026-11-22 at 02:14 EST on
+  `codex/t227u-kernel-bringup` at
+  `1d6c98992c9a2b291866e6f352d303319d6d70b4`. Relative to
+  build #47, the only source hunks are in
+  `kernel/drivers/misc/mediatek/dvfsrc/dvfsrc-debug-v61.c`.
+  The unified-zero hunk ranges are `-200,0 +201,55`,
+  `-228,10 +283,7`, `-239,2 +290,0`, and `-242,0 +293,10`.
+  The boot ramdisk is preserved by the existing r9 installer.
+- With the elevated VSRAM floor active and gear 0 selected,
+  a top VCORE write also refreshes the PMIC regulator if it
+  still reports the previous voltage. The refresh holds gear 0,
+  checks both rail gaps, and verifies the live readback. The
+  temporary gear request and regulator consumer are released,
+  and failure rolls back the firmware slot.
+- Used the established `/home/legit-su/t227u-public-repro-build`
+  output and config
+  `ae63d8ec8ed72586802644719132ae95f303fbd3137518d9783012a50d39af99`.
+
+  ```sh
+  export PATH=/home/legit-su/kernel_src.oc.tar/toolchain_611/bin:$PATH
+  make -C kernel O=/home/legit-su/t227u-public-repro-build ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+    CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS=-w \
+    CONFIG_SECTION_MISMATCH_WARN_ONLY=y KSU_VERSION_OVERRIDE=33355 \
+    KSU_VERSION_TAG_OVERRIDE=legacy-susfs-manual@465490a2 -j8
+  out=/home/legit-su/t227u-public-repro-build
+  tools/t227u/vendor_crc_gate.sh apply "$out/vmlinux" "$out/arch/arm64/boot/Image.gz"
+  ```
+
+- Host checks passed for active-gear reapply, repeating the
+  same requested voltage, failed apply and rollback. The CRC
+  gate verified 203 exports, with zero mismatches after
+  patching. The separate import scan passed for all seven
+  Wi-Fi, Bluetooth, connectivity, GPS and FM modules. The
+  linked OPP tables and ZIP contents passed. Logs use the
+  `/home/legit-su/t227u-20261122-vcore-refresh` prefix with
+  `-build.log`, `-crc.log`, `-host.log`, `-imports.log`,
+  and `-package.log` suffixes.
+- Local flashable `E:\T227U-VF.zip` SHA-256
+  `80cbf8efcefcfd2cbd4242ea9f83a8aaab03fe1bba276287dce65cc89d694d7d`.
+  Embedded image SHA-256
+  `662e87e346c0c0001da512d59da0ac9b466d18dba488d06d5ba82de26561e70f`.
+  The installer carries one Manager APK. Device status:
+  **untested**.
+
+### K-20261127-49-GPU-DVFS
+
+- Packaged 2026-11-27 at 15:49 EST on codex/t227u-kernel-bringup,
+  source 2d69989f9b2c043bf3dac367c23156d0d3b03d32. Relative to #48,
+  all source hunks are in kernel/drivers/misc/mediatek/dvfsrc/dvfsrc-debug-v61.c.
+  Unified-zero ranges follow:
+      -111 +110,0
+      -113 +112,2
+      -116,2 +116
+      -130 +129,2
+      -208 +208
+      -324,26 +323,0
+      -363 +337
+      -367 +340,0
+      -380 +352,0
+      -398 +369,0
+      -401 +372
+      -405 +376,2
+      -409 +381,3
+      -420,6 +393,0
+      -427,3 +395
+      -432 +398
+      -440 +406,2
+      -447 +414
+      -450,11 +417,5
+      -474 +435
+      -721,2 +682,2
+
+- Removed the persistent SRAM gear vote. The validated firmware
+  slots reach 650 mV, so 1,000 mV SRAM uses a 350 mV maximum
+  runtime spread. The active-gear refresh still uses a temporary
+  vote. Elevated SRAM blocks suspend. KA 268 enforces 100 mV
+  between programmed targets.
+- Used the #48 build command and output
+  /home/legit-su/t227u-public-repro-build, with config
+  ae63d8ec8ed72586802644719132ae95f303fbd3137518d9783012a50d39af99.
+  Checkpatch and the host tests passed, including ordered stock
+  reset and recovery after a rail write error. All 203 vendor CRC
+  exports verified after patching with zero mismatches. Seven
+  independent vendor module import checks passed. Logs use
+  /home/legit-su/t227u-20261127-dvfs-rails as their prefix.
+- E:\T227U-DV.zip SHA-256
+  275d9613514cde924f2fb100d895cc5ee15a794ba260c8a1e94ae62bbcd39de2.
+  Embedded image SHA-256
+  c6d4bc583cf2bee7ea046e546b33fa3bfc220496fe5d7e74a3704f9298b19e03.
+  The installer carries one Manager APK. Ramdisk handling is
+  inherited from the r9 installer. Device status is **untested**.
+
+- Device result on 2026-11-27 is **booted**. KA 268 restored
+  the requested 1,000 mV SRAM, 900 mV VCORE and 1,000 MHz
+  ceiling. Screen-off idle reached gear 3 without a floor
+  vote. Deep-suspend validation remains pending.
+
+### K-20261127-50/51/52-GPU-RAIL-SUSPEND
+
+- The work used codex/t227u-kernel-bringup and the established #48
+  command, output and config hash
+  ae63d8ec8ed72586802644719132ae95f303fbd3137518d9783012a50d39af99.
+  Build #50 compiled. #51 replaced its sysfs return expressions with
+  signed-error returns. #51 was packaged locally with ZIP SHA-256
+  487261fcdeffa6340a4fed81cfd7fdb934c8efb11607c6f8915ed4104781da1b
+  but superseded before device delivery.
+- #51 source 5ba34b5fbaf80870a2a761847a9ad03e72cb28dc moves the
+  GPU ceiling, VCORE and SRAM to stock in suspend preparation,
+  then restores SRAM before VCORE and the ceiling on wake.
+- #52 source b01d0d1c0954caf387a3813b4cd72ef5db7dcc9c was packaged
+  at 16:18 EST. It raises the limits to 1,025/925 mV and requires
+  gear 2 or higher above 1,000 mV SRAM to maintain a 350 mV maximum
+  spread. Lowering SRAM back to 1,000 mV or less releases the gear
+  vote. New VCORE settings above 900 mV require 100 mV headroom.
+
+  Source paths and unified-zero hunk ranges through #51:
+
+      kernel/drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.c
+        -25,0 +26
+        -224,0 +226
+        -275,0 +278,8
+        -284,0 +295
+        -366,6 +377,7
+        -402,0 +415,23
+        -1386 +1421
+        -1426,0 +1462
+      kernel/drivers/misc/mediatek/dvfsrc/dvfsrc-debug-v61.c
+        -17,0 +18
+        -117,0 +119,5
+        -164 +170
+        -208 +214
+        -256,2 +262
+        -259,2 +264,2
+        -264,4 +268,0
+        -274 +274,0
+        -277 +277
+        -279,4 +279,2
+        -295 +293
+        -303 +301,24
+        -304,0 +326
+        -347,2 +369
+        -350,2 +371,2
+        -354,4 +374,0
+        -362 +378,0
+        -380 +396
+        -422,0 +439,16
+        -423,0 +456
+        -429,0 +463,113
+        -441,0 +588,10
+        -444,0 +601
+        -449,0 +607
+        -682 +840
+      kernel/drivers/misc/mediatek/dvfsrc/dvfsrc-debug.c
+        -277,3 +277,6
+        -301 +304
+        -302,0 +306,2
+      kernel/drivers/misc/mediatek/dvfsrc/dvfsrc-debug.h
+        -35,0 +36,4
+        -59,0 +64,2
+      kernel/include/linux/soc/mediatek/mtk_dvfsrc.h
+        -23,0 +24,9
+
+  Additional source hunks for #52:
+
+      kernel/drivers/misc/mediatek/dvfsrc/dvfsrc-debug-v61.c
+        -105 +105,2
+        -111 +112
+        -112,0 +114
+        -114,0 +117,2
+        -117,0 +122
+        -134 +139,2
+        -202,0 +209,3
+        -204 +213
+        -359 +368
+        -362,0 +372
+        -373 +383,2
+        -397,3 +408,3
+        -409,0 +421,19
+        -414 +444
+        -430 +460
+        -432,0 +463,4
+        -437,0 +472,5
+
+- #52 passed checkpatch, host checks for rail order and failure
+  recovery, including the high-rail guard and suspend restore.
+  The CRC gate verified 203 exports with zero mismatches after
+  patching. All seven vendor module import checks and the linked
+  OPP table passed. Logs use /home/legit-su/t227u-20261127-rail-suspend.
+- E:\T227U-PM.zip SHA-256
+  a09912f8740382f4facfa136dc09baa393ccd6ffe587e69ef8eccceb05b12e15.
+  Embedded image SHA-256
+  845cceccba655b8b970b8113cb08d021341f634ff417d219e45318ff3ee063b7.
+  r9 installer and ramdisk handling preserved. ZIP checks found one
+  Manager APK. Device status: **untested**.
+
+- Device result for #52 on 2026-11-27 is **booted**. The user
+  canceled Apply on Boot. KA 270 removed one legacy GPU per-bin
+  entry while retaining the 1,000 mV / 900 mV pair and the saved
+  1,000 MHz ceiling. Live settings stayed at stock during this
+  verification. Suspend and wake with an elevated profile are
+  still pending on #52.
+
+### K-20261127-53/54-REFLEX
+
+- Build #54 packaged at 17:03 EST on codex/t227u-kernel-bringup,
+  source 4cc8d5a2749ac5edf6e1639be9fee5bce74ce8a5. Build #53
+  compiled and passed the CRC gate but was superseded when the host
+  test found a rounding inversion in the Energy Model speed floor.
+  Build #54 compares tied ratios using their remainders.
+
+  Changed paths and unified-zero hunk ranges relative to #52:
+
+      kernel/arch/arm64/configs/gta7lite_00_defconfig
+        -45,0 +46
+      kernel/drivers/cpufreq/Kconfig
+        -211,0 +212,10
+      kernel/kernel/sched/cpufreq_reflex.h
+        -0,0 +1,175
+      kernel/kernel/sched/cpufreq_schedutil.c
+        -21,0 +22,20
+        -28,0 +49,3
+        -55,0 +79,3
+        -69,0 +96,3
+        -78,0 +108,56
+        -196,0 +282,5
+        -220,2 +310,3
+        -233 +324
+        -542,0 +634
+        -546,0 +639
+        -559 +652,2
+        -603,0 +698
+        -614,0 +710
+        -626 +722
+        -647,0 +744
+        -712 +809
+        -798 +895,15
+        -800 +911,43
+        -813 +966,2
+        -814,0 +969
+        -853 +1008,2
+        -854,0 +1011
+        -967 +1124
+        -969,3 +1125,0
+        -977,3 +1130,0
+        -986,0 +1138,3
+        -1009 +1163
+        -1015 +1169
+        -1017 +1171
+        -1028,0 +1183,6
+        -1033 +1193
+        -1035 +1195
+        -1037,0 +1198,2
+        -1072 +1234,3
+        -1073,0 +1238
+        -1091,0 +1257
+        -1147,0 +1314
+        -1161,0 +1329,19
+        -1196 +1382,2
+      kernel/kernel/sched/pelt.c
+        -62,0 +63,7
+      kernel/kernel/sched/sched.h
+        -2490,0 +2491,5
+      kernel/kernel/sched/topology.c
+        -341 +340,0
+        -373 +372
+
+- Ported Reflex CPUFreq governor v0.4.0 from firelzrd/reflex
+  f0a6678e5ffa0a03040071008ff03ad7eff3170c onto the local
+  schedutil/MediaTek SSPM path. Reflex is selectable. Schedutil
+  remains the default. Reflex uses the registered Energy Model
+  when its table covers the maximum OPP and uses the upstream
+  cube-law fallback otherwise. It shares existing policy limits,
+  uclamp handling, I/O wait boost and EAS compatibility.
+- Used the established #48 command and
+  /home/legit-su/t227u-public-repro-build output. The sole
+  config delta is CONFIG_CPU_FREQ_GOV_REFLEX=y. The new SHA-256
+  is 4085b2da0ef7e7f3a9426dab08bbf83cfb3eb4e4c279836a9ef3e5143ece328b.
+- Checkpatch, targeted scheduler objects, host floor/demand checks,
+  linked governor and registration checks, all 203 patched vendor
+  CRCs and seven independent vendor module imports passed. Logs use
+  /home/legit-su/t227u-20261127-reflex as the prefix.
+- E:\T227U-RFX.zip SHA-256
+  e09ac983b50ad2959795b90a4adc10b28bd17bacadabcd254b7c0a23b4c2e190.
+  Embedded image SHA-256
+  e49376caca08d9fe22429aca4a8e0360a87433dcf1ceb3ca76edce882041c992.
+  One Manager APK and existing r9 ramdisk handling. Device
+  status: **untested**.
+
+## 2026-11-27 · SM-T227U SSPM CPU bounds #56
+
+SM-T227U source 8e3022177. Build command and warnings are recorded in
+`/home/legit-su/t227u-20261127-sspm-final.log`.
+
+Build #55 was an intermediate compile checkpoint, logged at
+`/home/legit-su/t227u-20261127-sspm-build.log`.
+
+- The C65 mapping uses sixteen physical SSPM slots per cluster. It
+  keeps the 900 and 400 MHz idle steps and 2501 and 1800 MHz boot
+  ceilings. The opt-in caps are 2600 and 2300 MHz. The big cluster
+  drops 2550 and the factory 1944 MHz step. The little cluster keeps
+  all five OC steps and omits factory steps 1682, 1491, 1314, 1050
+  and 542 MHz. C65T keeps the factory clock table.
+- PPM and EEM continue to work with the sixteen factory reference
+  rows. The governor and runtime controls use the compact hardware
+  table. The floor and ceiling remain subject to translated PPM
+  constraints and firmware residency telemetry leaves them intact.
+- The host projection test checked both tables, opt-in limits,
+  boot limits and thermal override of a conflicting floor. The
+  config SHA-256 remained
+  `4085b2da0ef7e7f3a9426dab08bbf83cfb3eb4e4c279836a9ef3e5143ece328b`.
+- CRC verification passed for 203 vendor CRC overlays and seven independent module import checks.
+- `E:/T227U-DVFS.zip` SHA-256 `c14e27f82ba2ad065b91549175c8b8ccac89af35686104d1ca5a454da753ca7e`. The recovery repack passed.
+  AnyKernel payload checks preserved the DTB and single KernelSU
+  Manager 33457. Companion KA build 273 is `E:/KA-CPU.apk`, source
+  `e547e0a`. Runtime validation of both governor bounds and peak
+  clocks is pending a flash.
+
+## 2026-11-27 · SM-T227U AP-controlled CPU DVFS #58
+
+- Source `a5b9dc48b`. Build #57 was the AP-path compile checkpoint.
+  Logs are `/home/legit-su/t227u-20261127-ap-dvfs-build.log`
+  and `/home/legit-su/t227u-20261127-ap-dvfs-final.log` respectively.
+- SSPM on #56 acknowledged the requested rows while physical clock
+  readings disagreed. #58 uses the vendor AP CPU transition path for
+  both governors and checks regulator errors and actual PLL lock
+  before lowering voltage. The OPPs, factory/EEM references, PPM
+  envelope, boot ceilings, and KA interfaces carry forward.
+- Host checks verified governor calls to the AP path, 16-slot bounds,
+  and valid divider-one DDS values for both peaks. All 203 CRC
+  overlays and independent imports from seven vendor modules passed.
+- `E:/T227U-AP.zip` SHA-256
+  `7d252107ce10985ec45bfeab2f205a4f9333dc0fc7aea107b6f6adcbc8a70aaa`.
+  The ZIP retains the previous DTB and verified Manager 33457.
+  Boot, physical peaks and suspend/resume await tablet testing.
+
+## 2026-11-27 · T227U SSPM feedback-only correction
+
+The original diagnosis on #54 was the four-bit SSPM log base wrapping
+full PPM indexes 17 and 20 into 1 and 4, which changed the Linux minima
+to 2550 and 1900 MHz. #56 combined a feedback fix with a firmware row
+reorder and EEM remap. Live PLL and PMU tests failed to verify the peaks
+for those rows. #58 tried direct AP control with the compact tables. The
+user reported the peaks remained unavailable and requested source-only
+review focused on the SSPM change.
+
+The working comparison point is #54 (`040e38529`). Restore its CPU
+tables, original SSPM initialization and WFI request behavior, EEM
+order, and Reflex path together. Keep the KernelSU source-tracking fix.
+Only change AP ownership of the full-width PPM limits and the two KA
+floor/ceiling requests. The legacy 2550 MHz entry participates in the
+original index layout for this comparison. Do not use a successful
+host build as evidence of physical peak attainment.
+
+### Build #60 verification
+
+- T227U source commit `bc5a6454c` on `codex/t227u-kernel-bringup`.
+  Its build used the existing output
+  `/home/legit-su/t227u-public-repro-build`, Clang 11.0.1, and config
+  SHA-256 `4085b2da0ef7e7f3a9426dab08bbf83cfb3eb4e4c279836a9ef3e5143ece328b`.
+  Build #59 was the intermediate feedback compile before synchronizing
+  the CPUFreq user policy. Its log is
+  `/home/legit-su/t227u-20261127-feedback-build.log`. The final log is
+  `/home/legit-su/t227u-20261127-feedback-final.log`.
+- Change scope relative to #54 is `mtk_cpufreq_main.c` for full-width
+  PPM limits and policy verification, `mtk_cpufreq_hybrid.c` for the
+  feedback guard, `mtk_cpufreq_interface.c` for the two KA controls
+  and user policy synchronization, and `mtk_cpufreq_platform.h`
+  for the helper prototype. The exact #54 PVT data, WFI request
+  function, OPP order, EEM data path, and Reflex dispatch were compared
+  to the baseline.
+- The native host harness compiled the actual bound arbitration and
+  proc-to-CPUFreq helper functions. It checked 17/20 preservation,
+  stock boot limits, 2600/2300 opt-in replacing stale stock limits,
+  and a thermal cap winning over a conflicting request. The linked
+  object call-path audit verified the regular KA, CPUFreq, governor
+  and SSPM entry points. Harness and relocations are under
+  `/home/legit-su/t227u-reflex-audit` in
+  `test-feedback-bounds.py` and `feedback-call-path.log`.
+- All 203 vendor CRC checks and seven independent stock module import
+  checks passed. The AnyKernel ZIP integrity and host boot repack with
+  the existing DTB passed. KA 273 remains the matching app.
+- `E:/T227U-PPM.zip` SHA-256
+  `6d62bdd53ab76a428ba9c0bb32f150ee2de7b9064fc33be31b1d810191ec6c1d`.
+  Embedded image SHA-256
+  `042b95af4f90f7b66b1932cb00a091c26389f1b4326e9905eb6c3f95f468283c`.
+  Live testing verified boot, corrected policy floors, and thermal
+  arbitration. The 2600/2300 MHz physical peaks remain unverified:
+  PLL and PMU readings were below both peaks even with full PPM limits.
+  The race and post-race soak measurements are in `RUNTIME_TEST_LOG.md`.
+
+## 2026-11-28 · SM-T227U installer correction for build #60
+
+- Ported the SM-T225 installer correction at `c83c1ee99`.
+  The shared helper detects active Magisk init before restoration.
+  Stock init with a stale marker keeps its init and unrelated
+  overlays. Active Magisk restores a verified raw, compressed,
+  or symlink backup, or a stock boot archive matching the
+  recorded SHA-1. The updater also handles a USB ZIP path with
+  spaces. Runtime cleanup requires actual Magisk files and
+  follows a successful boot write.
+- Host recovery cases for stock, stale marker, compressed, raw,
+  symlink, and matching stock backup passed. Bad external hash
+  and missing active backup aborted before boot or vendor writes.
+  Updater tests reproduced the spaced USB directory reported by
+  the T225 tester and checked normal sideload handling. QA is under
+  `/home/legit-su/t225-build-audit/init-fix.BsyWRl`.
+- `E:/T227-FIX.zip` SHA-256
+  `db9bac647a933d6fd7c7d7440e6706d41735af1229dbba69b4e3eb125288065c`.
+  The pinned `E:/T227U-PPM.zip` kernel, DTB and one Manager APK
+  were copied byte-for-byte. Its originally CRC-verified Image.gz
+  SHA-256 stays
+  `042b95af4f90f7b66b1932cb00a091c26389f1b4326e9905eb6c3f95f468283c`.
+  The current WSL output image differs and was not substituted.
+  There was no kernel rebuild or app change.
+- Future packages must ship the tracked `tools/restore-magisk.sh`
+  helper. This installer revision has passed host recovery QA
+  and has not been flashed on a tablet.
+
+## 2026-11-28 · GrabBag T227U upgrade flash and T225 installer comparison
+
+- Recovery flashed `GrabBag-T227U.zip` for build #60 from Downloads.
+  Its SHA-256 matches `T227-FIX.zip` above. Recovery unpacked the
+  existing ramdisk, detected the prior RamPlus patch, repacked and
+  installed the image, and returned updater `RC=0` and TWRP status 0.
+  Local evidence is in `t227u-reflash-20261128-210637/recovery.log`
+  in the Windows workspace. Android then reported boot completed on
+  `4.19.191-28847731-abT227USQSCEYE2 #60` with Wi-Fi connected.
+- The release ZIPs share identical `update-binary`, `ak3-core.sh`,
+  BusyBox, MagiskBoot, Magisk restoration helper, DTB and Manager APK.
+  The T225 script checks the exact model before `dump_boot`, strips
+  one additional legacy init file, aborts on tuning-hook cleanup
+  failure, and scans all active zram entries for RamPlus. The T227U
+  RamPlus path targets stock automatic zram0.
+- The reported T225 failure reached the shared cpio extractor and
+  stopped at `cpio: .: File exists`, before Magisk handling, RamPlus
+  edits or boot writes. Cross-device reproduction and the installer
+  correction are recorded below.
+
+### Installer pin for the T227U release ZIP
+
+- Both tablets reported TWRP `3.7.1_12-1-a28a9f38`. The extracted
+  T227U recovery Toybox `0.8.4-android` returned
+  `cpio: .: File exists` and status 1 for both valid ramdisks.
+  T227U Android Toybox `0.8.9-android` extracted both. AnyKernel
+  can pick either system or recovery tools after importing the
+  mounted ROM's PATH. The original logs lack the resolved path.
+- Ported the T225 `anykernel/anykernel.sh` change from `88fe83dee`
+  to call bundled BusyBox for ramdisk extraction and creation.
+  `GrabBag-T227U.zip` SHA-256 is
+  `f92a85434090399ac1030186c4541c0990f8dd91d5416bc018d12ea8506e9862`.
+  Every payload except the installer script is byte-identical
+  to the prior release. The CRC gate passed all 203 exports and
+  the packaged Image.gz matched the verified build #60.
+- The replay used the actual captured T227U ramdisk with Toybox
+  first on PATH, verified byte-identical ramdisk file contents after
+  repack and attempted the simulated boot write. It also passed the
+  stock, stale Magisk marker, compressed/raw/symlink/external restore
+  and invalid/missing backup checks. The T225 retry was reported
+  working on hardware. T227U validation of the new installer remains
+  a simulated flash, using the kernel already booted on the tablet.
+  QA is under `/home/legit-su/grabbag-cpio-release.FqhbCJ`.
+
+## 2026-11-29 · SM-T227U SSPM slot alignment test build #61
+
+- Built on `codex/t227u-kernel-bringup` using
+  `/home/legit-su/t227u-public-repro-build`, Android Clang 11.0.1
+  and the unchanged config SHA-256
+  `4085b2da0ef7e7f3a9426dab08bbf83cfb3eb4e4c279836a9ef3e5143ece328b`.
+  Log is `/home/legit-su/t227u-20261129-sspm-b61-build.log`.
+- The MT6765 C65 projection puts the proposed 2600/2300 MHz opt-in
+  peaks in slot 0, the 2501/1800 MHz boot ceilings in slot 1,
+  and the original firmware rows 2–15 in their original slots.
+  It displaces the original stock row 1 and leaves the intermediate
+  software-only OC rows out of this test. The map feeds the CPUFreq
+  table and the PVT payload. PPM translates its stock reference
+  table to actual slot frequencies, and the EEM stock calibration
+  remains mapped by its original source rows.
+- The user requires real peak measurements with both governors and
+  wants to avoid another mismatch between reported states and PLLs.
+  The test should check the slot-15 idle floors, intermediate slots,
+  slot 0 under a pinned workload with both native PLL and PMU reads,
+  and a temporary PPM cap followed by restored peak availability.
+  Legitimate thermal and power limits still take precedence.
+- The host harness compiled the real slot projection and verified
+  both bounds, boot/default ceilings, caps versus an opt-in floor,
+  and the identity map for C65T. Linked calls and the 203-entry
+  vendor CRC gate and seven separate module import checks passed.
+  Boot-image repack preserved the candidate kernel, released DTB,
+  and current tablet ramdisk by byte comparison. The ZIP uses the
+  release's pinned BusyBox installer and single Manager.
+- Artifact `E:/T227-61.zip` and
+  `/sdcard/Download/T227-61.zip` matched SHA-256
+  `ecf79896cf9da5e02cf963ef2c353e0739816b1fb94550c59fc762e3be1ae1fc`.
+  Image.gz SHA-256 is
+  `14ff7fd2d3841d6359caccf695a50768ae3acef9628be93c4bb04db45b83792c`.
+  QA lives under `/home/legit-su/t227u-sspm61-qa.rpqtnM`.
+  The live flash passed. Reported and measured idle and intermediate
+  steps aligned, and PPM arbitration passed. Physical peak validation
+  failed. See the `RUNTIME_TEST_LOG.md` 2026-11-29 results.
+
+### Build #61 release decision
+
+The user reported a successful game test and authorized publication.
+Use the already flashed ZIP and source `e4e4fc3d0` for the model-specific
+`grabbag-t227u-build61` prerelease. Publish the downclock and PPM fix
+with the known gap between reported and measured OC peaks. The release
+uses the tested artifact without a rebuild.

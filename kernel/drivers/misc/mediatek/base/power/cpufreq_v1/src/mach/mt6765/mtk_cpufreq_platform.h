@@ -59,6 +59,15 @@
 #define DVFS_LOG_NUM		150
 #define ENTRY_EACH_LOG		5
 
+#ifdef CONFIG_HYBRID_CPU_DVFS
+void mt6765_update_opp_limits(struct mt_cpu_dvfs *p);
+void mt6765_sspm_get_oc_opp(unsigned int id, unsigned int level,
+			   unsigned int slot, unsigned int *row);
+void mt6765_sspm_set_oc_voltage(struct mt_cpu_dvfs *p, int slot);
+unsigned int mt6765_sspm_eem_opp(unsigned int id, unsigned int row, bool volt);
+#include "mtk_cpufreq_sspm_opp.h"
+#endif
+
 extern struct mt_cpu_dvfs cpu_dvfs[NR_MT_CPU_DVFS];
 extern struct buck_ctrl_t buck_ctrl[NR_MT_BUCK];
 extern struct pll_ctrl_t pll_ctrl[NR_MT_PLL];
