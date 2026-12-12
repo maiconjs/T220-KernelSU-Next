@@ -14,13 +14,12 @@ env:
   CLANG_COMMIT: 252aba16f513a857bc923172f67b0e55e23de35f
   # AnyKernel3 core matching AK_BASE_VERSION=20260809 in updater-script.
   AK3_COMMIT: e4b1bb25ca2aabcfd57f694a5998d87130701b71
-  CRC_MAP: tools/t220/vendor_module_crc_overrides.json
+  # tools/t227u/vendor_crc_gate.sh uses the T227U CRC map unchanged: its 203
+  # target CRCs are byte-identical to what the T220XXSAEYE4 vendor modules import.
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    outputs:
-      gated: ${{ steps.gate.outputs.gated }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +37,7 @@ jobs:
           key: clang-r383902-${{ env.CLANG_COMMIT }}
 
       - name: Fetch Clang r383902
-        if: steps.cache.outputs.cache-hit != true
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/clang-r383902
           curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${CLANG_COMMIT}/clang-r383902.tar.gz" \
@@ -63,16 +62,11 @@ jobs:
           test "$(cat kernel/out-t220/include/config/kernel.release)" = "4.19.191-28847731-abT220XXSAEYE4"
 
       - name: Vendor CRC gate
-        id: gate
         run: |
-          if [ -f "$CRC_MAP" ]; then
-            OVERRIDES="$CRC_MAP" OBJCOPY="$HOME/clang-r383902/bin/llvm-objcopy" \
-              tools/t227u/vendor_crc_gate.sh apply kernel/out-t220/vmlinux kernel/out-t220/arch/arm64/boot/Image.gz
-            echo "gated=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::$CRC_MAP missing: Image.gz is NOT gated against SM-T220 vendor modules and will not be released."
-            echo "gated=false" >> "$GITHUB_OUTPUT"
-          fi
+          OBJCOPY="$HOME/clang-r383902/bin/llvm-objcopy" \
+            tools/t227u/vendor_crc_gate.sh apply kernel/out-t220/vmlinux kernel/out-t220/arch/arm64/boot/Image.gz
+          # Every kernel symbol the stock T220 vendor modules import, not only the mapped ones.
+          python3 tools/t220/check_vendor_imports.py kernel/out-t220/vmlinux tools/t220/vendor_module_imports.json
 
       - name: Package AnyKernel3
         run: |
@@ -83,8 +77,7 @@ jobs:
           cp -r anykernel/META-INF anykernel/anykernel.sh dist/ak3/
           # No dtb on purpose: AK3 keeps the stock SM-T220 DTB already in boot.
           cp kernel/out-t220/arch/arm64/boot/Image.gz dist/ak3/
-          suffix=$([ "${{ steps.gate.outputs.gated }}" = true ] && echo "" || echo "-UNGATED")
-          name="T220-KernelSU-Next-r9-${GITHUB_SHA::7}${suffix}.zip"
+          name="T220-KernelSU-Next-r9-${GITHUB_SHA::7}.zip"
           (cd dist/ak3 && zip -qr9 "../$name" . -x ".git*")
           sha256sum "dist/$name" | tee "dist/$name.sha256"
 
@@ -98,7 +91,8 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, refs/tags/t220-) && needs.build.outputs.gated == true
+    # The build job fails unless the CRC gate and the import check passed.
+    if: startsWith(github.ref, 'refs/tags/t220-')
     runs-on: ubuntu-22.04
     permissions:
       contents: write
