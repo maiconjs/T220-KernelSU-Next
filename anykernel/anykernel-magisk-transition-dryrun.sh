@@ -1,9 +1,9 @@
 properties() { '
-kernel.string=T227U KernelSU-Next Magisk-transition dry run
+kernel.string=T220 KernelSU-Next Magisk-transition dry run
 do.devicecheck=1
 do.cleanup=0
 do.cleanuponabort=0
-device.name1=gta7lite
+device.name1=gta7litewifi
 supported.versions=
 '; }
 boot_attributes() {
@@ -36,7 +36,7 @@ repack_ramdisk;
 cd "$SPLITIMG";
 cp "$AKHOME/Image.gz" kernel;
 cp "$AKHOME/ramdisk-new.cpio.gz" ramdisk.cpio;
-cp "$AKHOME/dtb" dtb;
+[ -f "$AKHOME/dtb" ] && cp "$AKHOME/dtb" dtb;
 magiskboot repack "$BOOTIMG" "$AKHOME/boot-dryrun.img";
 test -s "$AKHOME/boot-dryrun.img" || abort "Dry-run repack failed.";
 ui_print "Dry-run repack complete; boot partition was not written.";

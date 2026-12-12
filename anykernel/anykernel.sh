@@ -1,9 +1,9 @@
 properties() { '
-kernel.string=T227U KernelSU-Next r9
+kernel.string=T220 KernelSU-Next r9
 do.devicecheck=1
 do.cleanup=1
 do.cleanuponabort=0
-device.name1=gta7lite
+device.name1=gta7litewifi
 supported.versions=
 '; }
 boot_attributes() {
@@ -90,6 +90,6 @@ if [ -d /data/adb ]; then
 fi
 
 ui_print " ";
-ui_print "=== T227U KernelSU-Next installed ===";
-ui_print "Flashed kernel image and matching MT6765 DTB only.";
+ui_print "=== T220 KernelSU-Next installed ===";
+ui_print "Flashed kernel image only; the stock SM-T220 DTB was kept.";
 ui_print "Disabled vendor automatic RamPlus; manual ZRAM remains available.";
